@@ -1569,6 +1569,14 @@ tr.excluded-row .lap-time-input {
     stroke-dasharray:2 1.5;
 }
 
+.chart .off-scale {
+    fill:none;
+    stroke:var(--muted);
+    stroke-width:1.5;
+    stroke-linecap:round;
+    stroke-linejoin:round;
+}
+
 .chart .mean-line {
     stroke:var(--green);
     stroke-width:1.5;
@@ -1972,6 +1980,27 @@ tr.excluded-row .lap-time-input {
                 class="switch-input"
                 type="checkbox"
                 onchange="setHoldToLap(this.checked)"
+            >
+            <span class="hold-switch" aria-hidden="true"></span>
+        </label>
+
+        <label
+            class="setting-row"
+            for="setLapPaused"
+        >
+            <span class="setting-text">
+                <span class="setting-name">Lap while paused</span>
+                <span class="setting-desc">
+                    Lap still works after you press Pause. The lap ends at the
+                    time shown when you paused, and the next lap starts there
+                    when you resume.
+                </span>
+            </span>
+            <input
+                id="setLapPaused"
+                class="switch-input"
+                type="checkbox"
+                onchange="setSetting('lapWhilePaused', this.checked)"
             >
             <span class="hold-switch" aria-hidden="true"></span>
         </label>
@@ -2635,7 +2664,7 @@ tr.excluded-row .lap-time-input {
 
 
 <div class="app-version">
-    v16
+    v17
 </div>
 
 </div>
@@ -2673,6 +2702,9 @@ let lastLapTimestamp = 0;
 let studyStartedAt = null;
 
 let lastLapEndedAt = null;
+
+/* Wall clock time when the timer was last paused. */
+let pausedAt = null;
 
 
 /* =========================================================
@@ -3004,6 +3036,8 @@ function pauseTimer() {
 
     paused = true;
 
+    pausedAt = Date.now();
+
 
     clearInterval(
         timerInterval
@@ -3186,9 +3220,28 @@ function resetTimer() {
    RECORD LAP
 ========================================================= */
 
+/*
+    Laps can be recorded while running, and also while
+    paused when the "Lap while paused" setting is on.
+*/
+
+function canLap() {
+
+    return (
+        running
+        ||
+        (
+            paused
+            && !stopped
+            && settings.lapWhilePaused === true
+        )
+    );
+}
+
+
 function recordLap() {
 
-    if (!running) {
+    if (!canLap()) {
 
         return;
     }
@@ -3206,7 +3259,26 @@ function recordLap() {
         lastLapTimestamp;
 
 
-    const now = Date.now();
+    /*
+        While paused the clock is frozen, so a second
+        press would only add a zero-length lap.
+    */
+
+    if (!running && lapTime <= 0.0005) {
+
+        return;
+    }
+
+
+    /*
+        A lap taken while paused ends where the timer
+        stopped counting, not at the moment of the press.
+    */
+
+    const now =
+        running || pausedAt === null
+        ? Date.now()
+        : pausedAt;
 
     laps.push({
         lapTime:
@@ -7438,17 +7510,16 @@ function renderTrendChart(stats, basic) {
         );
 
     /*
-        Excluded laps are still drawn (hollow,
-        unconnected), so include them in the scale.
+        The scale follows the laps used in the statistics.
+        Excluded laps are still drawn (hollow, unconnected),
+        but an excluded outlier no longer stretches the
+        axis: if it falls outside, it is pinned to the edge.
     */
-
-    const allMin = Math.min.apply(null, values);
-    const allMax = Math.max.apply(null, values);
 
     const yScale =
         niceScale(
-            Math.min(allMin, basic ? stats.min : Math.min(stats.min, stats.lcl)),
-            Math.max(allMax, basic ? stats.max : Math.max(stats.max, stats.ucl)),
+            basic ? stats.min : Math.min(stats.min, stats.lcl),
+            basic ? stats.max : Math.max(stats.max, stats.ucl),
             5
         );
 
@@ -7468,14 +7539,17 @@ function renderTrendChart(stats, basic) {
 
     const y =
         function(v) {
-            return (
+            const yy =
                 pad.top
                 + plotHeight
                 - (
                     (v - yScale.min)
                     / (yScale.max - yScale.min)
                 )
-                * plotHeight
+                * plotHeight;
+            return Math.min(
+                pad.top + plotHeight,
+                Math.max(pad.top, yy)
             );
         };
 
@@ -7591,10 +7665,21 @@ function renderTrendChart(stats, basic) {
             const excluded = laps[i].excluded;
             const out =
                 !excluded && !basic && (v > stats.ucl || v < stats.lcl);
+            const offScale =
+                excluded && (v > yScale.max || v < yScale.min);
             svg +=
                 '<circle class="point' + (out ? " out" : "") + (excluded ? " excluded" : "")
                 + '" cx="' + x(i) + '" cy="' + y(v)
                 + '" r="' + (out ? radius + 1 : radius) + '"/>';
+            if (offScale) {
+                /* Small arrow: the real value is off the chart */
+                const up = v > yScale.max;
+                const ty = y(v) + (up ? -radius - 6 : radius + 6);
+                const d = up ? -4 : 4;
+                svg +=
+                    '<path class="off-scale" d="M' + (x(i) - 4) + "," + (ty - d)
+                    + " L" + x(i) + "," + ty + " L" + (x(i) + 4) + "," + (ty - d) + '"/>';
+            }
         }
     );
 
@@ -8502,7 +8587,8 @@ window.addEventListener(
 
 const settings = {
     showTimestamps: false,
-    clock: "24"
+    clock: "24",
+    lapWhilePaused: false
 };
 
 try {
@@ -8537,6 +8623,9 @@ function applySettings() {
 
     $("setTimestamps").checked =
         settings.showTimestamps === true;
+
+    $("setLapPaused").checked =
+        settings.lapWhilePaused === true;
 
     $("setClock24").classList.toggle("active", settings.clock !== "12");
     $("setClock12").classList.toggle("active", settings.clock === "12");
@@ -8734,7 +8823,7 @@ function vibrate(ms) {
 
 function armLap(source) {
 
-    if (!running || lapArmedBy) {
+    if (!canLap() || lapArmedBy) {
         return false;
     }
 
@@ -8770,7 +8859,7 @@ function releaseLap(source) {
 
     disarmLap();
 
-    if (running) {
+    if (canLap()) {
         recordLap();
         vibrate(30);
     }
@@ -8979,7 +9068,7 @@ document.addEventListener(
 
         if (holdToLap) {
             armLap(source);
-        } else if (running) {
+        } else if (canLap()) {
             recordLap();
         }
     }
